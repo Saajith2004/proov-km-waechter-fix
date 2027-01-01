@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Breakdown Radar — KM-Wächter</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#e2e8f0; --mute:#94a3b8;
+          --red:#ef4444; --amber:#f59e0b; --green:#22c55e; --blue:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1000px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { margin:0; font-size:28px; } h2 { font-size:17px; margin:0 0 4px; }
+  .sub { color:var(--mute); margin:4px 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  .big { font-size:34px; font-weight:700; } .mute { color:var(--mute); font-size:13px; }
+  .row { display:flex; align-items:center; gap:10px; margin:6px 0; }
+  .lbl { width:150px; font-size:13px; } .track { flex:1; height:12px; background:#0b1220; border-radius:6px; overflow:hidden; }
+  .fill { height:100%; border-radius:6px; } .val { width:56px; text-align:right; font-size:13px; color:var(--mute); }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 12px; }
+  button { background:#0b1220; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 12px; cursor:pointer; font:inherit; font-size:13px; }
+  button.on { background:var(--blue); color:#06202d; border-color:var(--blue); font-weight:600; }
+  table { width:100%; border-collapse:collapse; } th { text-align:left; color:var(--mute); font-weight:500; font-size:12px; padding:6px 8px; }
+  td { padding:7px 8px; border-top:1px solid var(--line); font-size:14px; vertical-align:middle; }
+  tr.car { cursor:pointer; } tr.car:hover td { background:#263449; }
+  .pill { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .flag { background:#7f1d1d; color:#fecaca; } .quiet { background:#334155; color:#cbd5e1; }
+  .broke { color:var(--red); font-weight:600; } .ok { color:var(--mute); }
+  .detail td { background:#0b1220; font-size:13px; color:var(--mute); }
+  .note { font-size:13px; color:var(--mute); margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎯 Breakdown Radar</h1>
+  <p class="sub">KM-Wächter tells you who is <em>worn</em>. The Radar tells you who is likely to <em>break</em>. (Vossberg Mobility is a fictional company.)</p>
+
+  <div class="grid" id="kpis"></div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>What really predicts a breakdown?</h2>
+    <p class="mute" style="margin:0 0 8px">How far apart broken-down and healthy cars are on each column (in standard deviations). Near zero = no signal.</p>
+    <div id="factors"></div>
+    <p class="note" id="myth"></p>
+  </div>
+
+  <div class="card">
+    <h2>Cars ranked by risk</h2>
+    <p class="mute" style="margin:0">Click a car for details. “Later” shows what actually happened in the history data.</p>
+    <div class="tabs" id="tabs"></div>
+    <table><thead><tr><th>#</th><th>Car</th><th>Risk</th><th>Wear</th><th>80% rule</th><th>Later</th></tr></thead><tbody id="rows"></tbody></table>
+    <p class="note">Scores are learned from the same 120 cars they are shown on, so read them as a ranking aid, not a promise.</p>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const NAMES = { km_since_service:"km since last service", avg_daily_km:"daily km driven", load_factor:"load factor", odometer_km:"total mileage", age_years:"car age" };
+let data, view = "all", openCar = null;
+
+function kpi(value, label, color) {
+  const d = el("div", "card"); const b = el("div", "big", value); if (color) b.style.color = color;
+  d.append(b, el("div", "mute", label)); return d;
+}
+
+function bar(width, color) {
+  const t = el("div", "track"), f = el("div", "fill"); f.style.width = Math.min(100, width) + "%"; f.style.background = color;
+  t.append(f); return t;
+}
+
+function drawKpis() {
+  const s = data.summary, k = $("kpis");
+  k.replaceChildren(
+    kpi(`${s.rule_caught} / ${s.broke_down}`, `breakdowns caught by the 80% rule (${s.rule_flagged} alerts)`, "var(--amber)"),
+    kpi(`${s.radar_caught} / ${s.broke_down}`, `caught by the Radar with the same ${s.rule_flagged} alerts`, "var(--green)"),
+    kpi(`${s.broke_down - s.rule_caught}`, "breakdowns the rule never warned about", "var(--red)"));
+}
+
+function drawFactors() {
+  const box = $("factors"); box.replaceChildren();
+  data.factors.forEach(f => {
+    const row = el("div", "row"), strong = Math.abs(f.effect) > 0.3;
+    row.append(el("div", "lbl", NAMES[f.factor] || f.factor), bar(Math.abs(f.effect) * 100, strong ? "var(--green)" : "var(--mute)"),
+               el("div", "val", f.effect.toFixed(2)));
+    box.append(row);
+  });
+  const odo = data.factors.find(f => f.factor === "odometer_km"), age = data.factors.find(f => f.factor === "age_years");
+  $("myth").textContent = `Myth busted: broken-down cars average ${Math.round(odo.broke_down_avg).toLocaleString()} km vs ${Math.round(odo.healthy_avg).toLocaleString()} km for healthy ones, and ${age.broke_down_avg.toFixed(1)} vs ${age.healthy_avg.toFixed(1)} years old. High mileage and age do not predict breakdowns here.`;
+}
+
+function filtered() {
+  const cars = data.cars.map((c, i) => ({ ...c, rank: i + 1 })), budget = data.summary.rule_flagged;
+  if (view === "silent") return cars.filter(c => c.rank <= budget && !c.rule_flag);
+  if (view === "missed") return cars.filter(c => !c.rule_flag && c.broke_down === 1);
+  return cars;
+}
+
+function drawTabs() {
+  const tabs = $("tabs"); tabs.replaceChildren();
+  [["all", "All cars"], ["silent", "High risk, but the rule is silent"], ["missed", "Broke down, rule never warned"]].forEach(([k, label]) => {
+    const b = el("button", k === view ? "on" : "", label); b.onclick = () => { view = k; openCar = null; drawTabs(); drawRows(); }; tabs.append(b);
+  });
+}
+
+function drawRows() {
+  const body = $("rows"); body.replaceChildren();
+  filtered().forEach(c => {
+    const tr = el("tr", "car"), riskColor = c.risk >= 70 ? "var(--red)" : c.risk >= 45 ? "var(--amber)" : "var(--green)";
+    const risk = el("td"); const r = el("div", "row"); r.style.margin = 0; r.append(bar(c.risk, riskColor), el("div", "val", c.risk.toFixed(0))); risk.append(r);
+    const wear = el("td", null, c.wear_pct.toFixed(0) + "%");
+    const rule = el("td"); rule.append(el("span", "pill " + (c.rule_flag ? "flag" : "quiet"), c.rule_flag ? "SERVICE DUE" : "no flag"));
+    tr.append(el("td", null, c.rank), el("td", null, c.car_id), risk, wear, rule, el("td", c.broke_down ? "broke" : "ok", c.broke_down ? "broke down" : "fine"));
+    tr.onclick = () => { openCar = openCar === c.car_id ? null : c.car_id; drawRows(); };
+    body.append(tr);
+    if (openCar === c.car_id) {
+      const d = el("tr", "detail"), td = el("td"); td.colSpan = 6;
+      td.textContent = `${c.km_since_service.toLocaleString()} km since last service · ${c.avg_daily_km} km/day · load ${c.load_factor} · odometer ${c.odometer_km.toLocaleString()} km · ${c.age_years} years old`;
+      d.append(td); body.append(d);
+    }
+  });
+}
+
+fetch("/api/radar").then(r => r.json()).then(d => { data = d; drawKpis(); drawFactors(); drawTabs(); drawRows(); })
+  .catch(() => { $("kpis").textContent = "Could not load /api/radar — is radar_web.py running?"; });
+</script>
+</body>
+</html>
